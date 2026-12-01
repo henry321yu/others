@@ -194,6 +194,8 @@ class SeismicViewerApp:
         self.cursors = []
         self.annotations = []
         self.cursor_dots = []
+        self.latest_dots = []
+        self.latest_annotations = []
         self.config_file = "last_dir.json"
         self.data_dir = os.path.dirname(os.path.abspath(__file__))
         self.load_config()
@@ -213,7 +215,7 @@ class SeismicViewerApp:
         refresh_bar = tk.LabelFrame(self.right, text="定時更新繪圖")
         refresh_bar.pack(side=tk.TOP, fill=tk.X, padx=5, pady=3)
         tk.Checkbutton(refresh_bar, text="自動更新", variable=self.auto_refresh,
-                       command=self.schedule_refresh).pack(side=tk.LEFT, padx=5)
+                       command=self.on_auto_refresh_toggled).pack(side=tk.LEFT, padx=5)
         tk.Label(refresh_bar, text="更新間隔：").pack(side=tk.LEFT)
         self.refresh_spinbox = tk.Spinbox(
             refresh_bar, from_=1, to=60, increment=1, width=4,
@@ -312,6 +314,11 @@ class SeismicViewerApp:
         except ValueError:
             seconds = self.refresh_interval
         self.refresh_seconds.set(str(seconds))
+
+    def on_auto_refresh_toggled(self):
+        self.schedule_refresh()
+        if self.df is not None:
+            self.plot_data(self.plot_name)
 
     def schedule_refresh(self, _value=None):
         """Only one Tkinter timer may be pending at any time."""
@@ -428,6 +435,7 @@ class SeismicViewerApp:
         times, time_label = x_data(df, self.x_column)
         self.fig.clear()
         self.cursors, self.annotations, self.cursor_dots = [], [], []
+        self.latest_dots, self.latest_annotations = [], []
         self.axs = (self.fig.subplots(len(columns), 1, sharex=True, squeeze=False)[:, 0]
                     if columns else [])
         for ax, column in zip(self.axs, columns):
@@ -439,9 +447,16 @@ class SeismicViewerApp:
             txt = ax.text(0.01, 0.7, "", transform=ax.transAxes, visible=False,
                           bbox=dict(boxstyle="round", fc="white", alpha=0.5))
             dot, = ax.plot([], [], "o", color="black", visible=False)
+            latest_dot, = ax.plot([], [], "o", color=f"C{index % 10}", markersize=5, visible=False)
+            latest_txt = ax.annotate(
+                "", xy=(0, 0), xytext=(8, 8), textcoords="offset points",
+                bbox=dict(boxstyle="round", fc="white", alpha=0.75), visible=False)
             self.cursors.append(line)
             self.annotations.append(txt)
             self.cursor_dots.append(dot)
+            self.latest_dots.append(latest_dot)
+            self.latest_annotations.append(latest_txt)
+        self.update_latest_value_annotations(times)
         if columns:
             self.axs[0].set_title(name)
             self.axs[-1].set_xlabel(time_label)
@@ -456,6 +471,25 @@ class SeismicViewerApp:
                       command=lambda col=column: self.open_single_axis(col)).grid(
                           row=index // 6, column=index % 6, padx=5, pady=2)
         self.canvas.draw()
+
+    def update_latest_value_annotations(self, times):
+        show_latest = self.auto_refresh.get()
+        for column, dot, txt in zip(self.plotted_columns, self.latest_dots, self.latest_annotations):
+            series = self.df[column]
+            valid = times.notna() & series.notna()
+            if not show_latest or not valid.any():
+                dot.set_visible(False)
+                txt.set_visible(False)
+                continue
+            valid_indices = np.flatnonzero(valid.to_numpy())
+            last_index = int(valid_indices[-1])
+            x_value = times.iloc[last_index]
+            y_value = series.iloc[last_index]
+            dot.set_data([x_value], [y_value])
+            txt.xy = (x_value, y_value)
+            txt.set_text(f"最新: {y_value:.6g}")
+            dot.set_visible(True)
+            txt.set_visible(True)
 
     @staticmethod
     def cursor_text(df, index, column, time_column):
